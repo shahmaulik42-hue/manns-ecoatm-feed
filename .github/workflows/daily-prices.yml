@@ -1,0 +1,36 @@
+name: Daily ecoATM Price Sync
+
+on:
+  schedule:
+    # Runs automatically every day at 2:00 AM UTC (8:00 PM CST)
+    - cron: '0 2 * * *'
+  # Also lets you click "Run workflow" manually anytime in GitHub
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-prices:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run daily ecoATM scraper
+        run: node scrape-ecoatm.js
+
+      - name: Commit and push updated prices.json
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add prices.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update ecoATM prices" && git push)
