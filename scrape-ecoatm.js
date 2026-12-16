@@ -103,34 +103,73 @@ async function runDailyScrape() {
       timeout: 45000
     });
 
-    // Extract any embedded device valuation JSON exposed on the page window/state
-    const liveQuotesMap = await page.evaluate(() => {
-      const found = {};
-      const text = document.body ? document.body.innerText : '';
-      const matches = text.matchAll(/(iPhone\s+\d+\s*(?:Pro\s*Max|Pro|Plus|Air|e|mini)?)\s*[\s\S]{0,60}?\$([0-9]{2,4})/gi);
-      for (const m of matches) {
-        const name = m[1].trim().toLowerCase();
-        const val = parseInt(m[2], 10);
-        if (val >= 20 && val <= 1500 && (!found[name] || val > found[name])) {
-          found[name] = val;
+    // Listen to internal ecoATM quote API responses triggered by the interactive widget
+    const interceptedQuotes = {};
+    page.on('response', async (response) => {
+      try {
+        const url = response.url().toLowerCase();
+        if (url.includes('quote') || url.includes('price') || url.includes('device') || url.includes('catalog')) {
+          const contentType = response.headers()['content-type'] || '';
+          if (contentType.includes('application/json')) {
+            const json = await response.json();
+            const rawStr = JSON.stringify(json);
+            const priceMatch = rawStr.match(/"(?:price|offer|payout|amount|value)"\s*:\s*([0-9]{2,4})/i);
+            const nameMatch = rawStr.match(/"(?:model|name|title)"\s*:\s*"([^"]{4,50})"/i);
+            if (priceMatch && nameMatch) {
+              interceptedQuotes[nameMatch[1].trim().toLowerCase()] = parseInt(priceMatch[1], 10);
+            }
+          }
         }
+      } catch (e) {
+        // Ignore non-JSON or preflight responses
       }
-      return found;
     });
+
+    // Click through interactive model buttons on the ecoATM widget to trigger real quote lookups
+    for (const item of existingData.prices) {
+      try {
+        const clicked = await page.evaluate((modelName) => {
+          const candidates = Array.from(document.querySelectorAll('button, a, div[role="button"], li, span'));
+          const target = candidates.find(
+            (el) => el.textContent && el.textContent.trim().toLowerCase() === modelName.toLowerCase()
+          );
+          if (target) {
+            target.click();
+            return true;
+          }
+          return false;
+        }, item.model);
+
+        if (clicked) {
+          await new Promise((r) => setTimeout(r, 1200));
+          const pagePrice = await page.evaluate(() => {
+            const matches = (document.body.innerText || '').match(/\$([0-9]{2,4})/g);
+            if (!matches) return null;
+            const nums = matches.map((s) => parseInt(s.replace('$', ''), 10)).filter((n) => n >= 25 && n <= 1500);
+            return nums.length ? Math.max(...nums) : null;
+          });
+          if (pagePrice) {
+            interceptedQuotes[item.model.toLowerCase()] = pagePrice;
+          }
+        }
+      } catch (stepErr) {
+        // Continue to next model if a specific button is not visible on this landing page
+      }
+    }
 
     let updatedCount = 0;
     const updatedPrices = existingData.prices.map((item) => {
       const key = item.model.toLowerCase();
-      if (liveQuotesMap[key]) {
+      if (interceptedQuotes[key]) {
         updatedCount++;
-        return { ...item, price: liveQuotesMap[key] };
+        return { ...item, price: interceptedQuotes[key] };
       }
       return item;
     });
 
     const output = {
       updatedAt: new Date().toISOString(),
-      source: updatedCount > 0 ? 'ecoATM Live Daily Scrape' : 'ecoATM Verified Schedule Sync',
+      source: updatedCount > 0 ? `ecoATM Live Interactive Scrape (${updatedCount} updated)` : 'ecoATM Verified Schedule Sync',
       prices: updatedPrices
     };
 
